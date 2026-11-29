@@ -1,0 +1,450 @@
+import { useEffect, useMemo, useState } from 'react'
+import { supabase } from './lib/supabaseClient'
+import Admin from './Admin'
+import './App.css'
+
+const WHATSAPP = '5521969514122'
+
+const estilo = {
+  pagina: { minHeight: '100vh', padding: '24px 0', color: '#f5efff' },
+  painel: { background: 'rgba(25,15,39,.88)', border: '1px solid rgba(192,132,252,.25)', borderRadius: 18, padding: 20, marginBottom: 20 },
+  campo: { width: '100%', padding: 13, margin: '7px 0 14px', borderRadius: 10, border: '1px solid #633b83', background: '#100b19', color: 'white' },
+  botao: { padding: '12px 18px', border: 0, borderRadius: 10, background: 'linear-gradient(135deg,#9333ea,#c026d3)', color: 'white', fontWeight: 700, margin: '5px', cursor: 'pointer' },
+  secundario: { padding: '11px 16px', border: '1px solid #9b59c8', borderRadius: 10, background: 'transparent', color: '#e9d5ff', margin: 5, cursor: 'pointer' },
+  fraco: { color: '#b9a9ca' },
+}
+
+const dinheiro = valor => Number(valor || 0).toLocaleString('pt-BR', {
+  style: 'currency',
+  currency: 'BRL',
+})
+
+function Loja() {
+  const [sessao, setSessao] = useState(null)
+  const [carregando, setCarregando] = useState(true)
+  const [produtos, setProdutos] = useState([])
+  const [adicionais, setAdicionais] = useState([])
+  const [carrinho, setCarrinho] = useState([])
+  const [produtoAtual, setProdutoAtual] = useState(null)
+  const [tamanhoAtual, setTamanhoAtual] = useState(null)
+  const [extras, setExtras] = useState([])
+  const [quantidade, setQuantidade] = useState(1)
+  const [pedidos, setPedidos] = useState([])
+  const [aba, setAba] = useState('loja')
+  const [modo, setModo] = useState('login')
+  const [nome, setNome] = useState('')
+  const [email, setEmail] = useState('')
+  const [senha, setSenha] = useState('')
+  const [telefone, setTelefone] = useState('')
+  const [enderecoSalvo, setEnderecoSalvo] = useState('')
+  const [enderecoPedido, setEnderecoPedido] = useState('')
+  const [entrega, setEntrega] = useState('Entrega')
+  const [pagamento, setPagamento] = useState('Pix')
+  const [observacao, setObservacao] = useState('')
+  const [mensagem, setMensagem] = useState('')
+  const [enviando, setEnviando] = useState(false)
+
+  useEffect(() => {
+    if (window.location.pathname.startsWith('/admin')) return
+    supabase.auth.getSession().then(({ data }) => {
+      setSessao(data.session)
+      setCarregando(false)
+    })
+    const { data } = supabase.auth.onAuthStateChange((_evento, session) => {
+      setSessao(session)
+    })
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  useEffect(() => {
+    if (window.location.pathname.startsWith('/admin')) return
+    carregarCatalogo()
+  }, [])
+
+  useEffect(() => {
+    if (sessao?.user) carregarPerfil(sessao.user.id)
+  }, [sessao])
+
+  async function carregarCatalogo() {
+    const [{ data: lista }, { data: extrasLista }] = await Promise.all([
+      supabase.from('produtos').select('*, tamanhos(*)').eq('ativo', true).order('criado_em', { ascending: false }),
+      supabase.from('adicionais').select('*').eq('ativo', true).order('nome'),
+    ])
+    setProdutos(lista || [])
+    setAdicionais(extrasLista || [])
+  }
+
+  async function carregarPerfil(id) {
+    const { data } = await supabase.from('clientes').select('*').eq('id', id).maybeSingle()
+    if (data) {
+      setNome(data.nome || '')
+      setTelefone(data.telefone || '')
+      setEnderecoSalvo(data.endereco || '')
+      setEnderecoPedido(data.endereco || '')
+    }
+  }
+
+  async function carregarPedidos(id) {
+    const { data, error } = await supabase.from('pedidos').select('*').eq('cliente_id', id).order('criado_em', { ascending: false })
+    if (error) setMensagem(error.message)
+    else setPedidos(data || [])
+  }
+
+  async function entrar(evento) {
+    evento.preventDefault()
+    setMensagem('')
+    setEnviando(true)
+
+    if (modo === 'cadastro') {
+      const { error } = await supabase.auth.signUp({
+        email,
+        password: senha,
+        options: {
+          data: { nome, telefone, endereco: enderecoSalvo },
+        },
+      })
+      setMensagem(error ? error.message : 'Cadastro realizado! Confira seu e-mail para confirmar a conta antes de entrar.')
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({ email, password: senha })
+      setMensagem(error ? error.message : 'Login realizado com sucesso!')
+    }
+
+    setEnviando(false)
+  }
+
+  async function sair() {
+    await supabase.auth.signOut()
+    setCarrinho([])
+    setPedidos([])
+    setAba('loja')
+  }
+
+  function abrirProduto(produto) {
+    const tamanhosAtivos = (produto.tamanhos || []).filter(t => t.ativo !== false)
+    setProdutoAtual(produto)
+    setTamanhoAtual(tamanhosAtivos[0] || null)
+    setExtras([])
+    setQuantidade(1)
+  }
+
+  function alternarExtra(extra) {
+    setExtras(atual => atual.some(item => item.id === extra.id)
+      ? atual.filter(item => item.id !== extra.id)
+      : [...atual, extra])
+  }
+
+  function adicionarCarrinho() {
+    if (!tamanhoAtual) {
+      setMensagem('Este produto ainda não possui tamanho disponível.')
+      return
+    }
+    const item = {
+      produto_id: produtoAtual.id,
+      nome: produtoAtual.nome,
+      tamanho: tamanhoAtual.nome,
+      tamanho_id: tamanhoAtual.id,
+      preco: Number(tamanhoAtual.preco) + extras.reduce((s, e) => s + Number(e.preco), 0),
+      quantidade,
+      adicionais: extras.map(e => ({ nome: e.nome, preco: Number(e.preco) })),
+    }
+    setCarrinho(atual => [...atual, item])
+    setProdutoAtual(null)
+    setMensagem('Produto adicionado ao carrinho!')
+  }
+
+  function removerCarrinho(indice) {
+    setCarrinho(atual => atual.filter((_, i) => i !== indice))
+  }
+
+  const total = useMemo(
+    () => carrinho.reduce((soma, item) => soma + item.preco * item.quantidade, 0),
+    [carrinho]
+  );
+
+  async function salvarPerfil(evento) {
+    evento.preventDefault()
+    if (!sessao?.user) return
+
+    const { error } = await supabase.from('clientes').update({
+      nome,
+      telefone,
+      endereco: enderecoSalvo,
+      updated_at: new Date().toISOString(),
+    }).eq('id', sessao.user.id)
+
+    setMensagem(error ? error.message : 'Perfil atualizado!')
+  }
+
+  async function finalizarPedido() {
+    if (!sessao?.user) {
+      setMensagem('Entre ou cadastre-se antes de comprar.')
+      setAba('conta')
+      return
+    }
+    if (!carrinho.length) {
+      setMensagem('Seu carrinho está vazio.')
+      return
+    }
+    if (entrega === 'Entrega' && !enderecoPedido.trim()) {
+      setMensagem('Informe o endereço para entrega.')
+      return
+    }
+
+    setEnviando(true)
+    setMensagem('')
+
+    const itensPedido = carrinho.map(item => ({
+      nome: item.nome,
+      tamanho: item.tamanho,
+      quantidade: item.quantidade,
+      preco: item.preco,
+      adicionais: item.adicionais,
+    }))
+
+    const { data: pedido, error } = await supabase.from('pedidos').insert({
+      cliente_id: sessao.user.id,
+      cliente_nome: nome,
+      cliente_telefone: telefone,
+      tipo_entrega: entrega,
+      endereco: entrega === 'Entrega' ? enderecoPedido : 'Retirada no estabelecimento',
+      pagamento,
+      observacao,
+      itens: itensPedido,
+      valor_total: total,
+      status: 'Recebido',
+    }).select().single()
+
+    setEnviando(false)
+
+    if (error) {
+      setMensagem('Não foi possível registrar o pedido: ' + error.message)
+      return
+    }
+
+    const linhas = carrinho.map(item =>
+      `${item.quantidade}x ${item.nome} - ${item.tamanho} - ${dinheiro(item.preco)}`
+    ).join('\n')
+
+    const texto = encodeURIComponent(
+      `Olá! Quero confirmar meu pedido no Couto's Açaí.\n\n` +
+      `Pedido: ${pedido.id}\nCliente: ${nome}\nTelefone: ${telefone}\n` +
+      `Tipo: ${entrega}\nEndereço: ${entrega === 'Entrega' ? enderecoPedido : 'Retirada'}\n` +
+      `Pagamento: ${pagamento}\n\nItens:\n${linhas}\n\n` +
+      `Total: ${dinheiro(total)}\nObservação: ${observacao || 'Nenhuma'}`
+    )
+
+    setCarrinho([])
+    setObservacao('')
+    setMensagem('Pedido registrado! Agora confirme pelo WhatsApp.')
+    await carregarPedidos(sessao.user.id)
+    window.location.href = `https://wa.me/${WHATSAPP}?text=${texto}`
+  }
+
+  if (window.location.pathname.startsWith('/admin')) {
+    return <Admin />
+  }
+
+  if (carregando) {
+    return <main style={estilo.pagina}><div className="container">Carregando Couto's Açaí...</div></main>
+  }
+
+  return (
+    <main className="app-shell" style={estilo.pagina}>
+      <div className="container">
+        <header style={{ ...estilo.painel, textAlign: 'center' }}>
+          <p style={{ color: '#d8a4ff', letterSpacing: 4, fontWeight: 800 }}>COUTO'S</p>
+          <h1 className="neon-title" style={{ fontSize: 'clamp(32px,7vw,54px)', margin: 5 }}>AÇAÍ</h1>
+          <p style={estilo.fraco}>Seu momento, seu sabor.</p>
+          <nav style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 5 }}>
+            <button style={estilo.botao} onClick={() => setAba('loja')}>Loja</button>
+            <button style={estilo.secundario} onClick={() => setAba('carrinho')}>Carrinho ({carrinho.length})</button>
+            <button style={estilo.secundario} onClick={() => setAba('conta')}>Minha conta</button>
+            {sessao && <button style={estilo.secundario} onClick={() => { setAba('pedidos'); carregarPedidos(sessao.user.id) }}>Meus pedidos</button>}
+            {sessao && <button style={estilo.secundario} onClick={sair}>Sair</button>}
+          </nav>
+        </header>
+
+        {mensagem && (
+          <div style={{ ...estilo.painel, color: '#e9d5ff' }}>
+            {mensagem}
+            <button style={estilo.secundario} onClick={() => setMensagem('')}>Fechar</button>
+          </div>
+        )}
+
+        {aba === 'loja' && (
+          <section>
+            <h2 className="section-title">Escolha seu açaí</h2>
+            <p style={estilo.fraco}>Escolha seu favorito e monte do seu jeito.</p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 16 }}>
+              {produtos.map(produto => (
+                <article className="product-card" key={produto.id}>
+                  {produto.imagem_url && (
+                    <img className="product-image" src={produto.imagem_url} alt={produto.nome} style={{ height: 175 }} />
+                  )}
+                  <div style={{ padding: 16 }}>
+                    <h3>{produto.nome}</h3>
+                    <p style={estilo.fraco}>{produto.descricao}</p>
+                    <button style={estilo.botao} onClick={() => abrirProduto(produto)}>Escolher</button>
+                  </div>
+                </article>
+              ))}
+            </div>
+            {!produtos.length && <p style={estilo.fraco}>Nenhum produto disponível no momento.</p>}
+          </section>
+        )}
+
+        {aba === 'conta' && (
+          <section style={estilo.painel}>
+            <h2>{sessao ? 'Meu perfil' : (modo === 'cadastro' ? 'Criar conta' : 'Entrar na conta')}</h2>
+            {sessao ? (
+              <form onSubmit={salvarPerfil}>
+                <label>Nome completo<input style={estilo.campo} value={nome} onChange={e => setNome(e.target.value)} required /></label>
+                <label>Telefone / WhatsApp<input style={estilo.campo} value={telefone} onChange={e => setTelefone(e.target.value)} required /></label>
+                <label>Endereço salvo<input style={estilo.campo} value={enderecoSalvo} onChange={e => setEnderecoSalvo(e.target.value)} /></label>
+                <button style={estilo.botao}>Salvar perfil</button>
+              </form>
+            ) : (
+              <>
+                <div>
+                  <button style={estilo.secundario} onClick={() => setModo('login')}>Entrar</button>
+                  <button style={estilo.secundario} onClick={() => setModo('cadastro')}>Cadastrar</button>
+                </div>
+                <form onSubmit={entrar}>
+                  {modo === 'cadastro' && <>
+                    <label>Nome completo<input style={estilo.campo} value={nome} onChange={e => setNome(e.target.value)} required /></label>
+                    <label>Telefone / WhatsApp<input style={estilo.campo} value={telefone} onChange={e => setTelefone(e.target.value)} required /></label>
+                    <label>Endereço<input style={estilo.campo} value={enderecoSalvo} onChange={e => setEnderecoSalvo(e.target.value)} required /></label>
+                  </>}
+                  <label>E-mail<input style={estilo.campo} type="email" value={email} onChange={e => setEmail(e.target.value)} required /></label>
+                  <label>Senha<input style={estilo.campo} type="password" minLength="6" value={senha} onChange={e => setSenha(e.target.value)} required /></label>
+                  <button style={estilo.botao} disabled={enviando}>{enviando ? 'Aguarde...' : modo === 'cadastro' ? 'Criar conta' : 'Entrar'}</button>
+                </form>
+                <p style={estilo.fraco}>No cadastro, confirme seu e-mail antes de fazer login.</p>
+              </>
+            )}
+          </section>
+        )}        {aba === 'carrinho' && (
+          <section style={estilo.painel}>
+            <h2>Meu carrinho</h2>
+            {!carrinho.length && <p style={estilo.fraco}>Seu carrinho está vazio.</p>}
+            {carrinho.map((item, indice) => (
+              <div key={indice} style={{ borderBottom: '1px solid #633b83', padding: 12 }}>
+                <strong>{item.quantidade}x {item.nome}</strong>
+                <p style={estilo.fraco}>Tamanho: {item.tamanho}</p>
+                {item.adicionais.map((extra, i) => <p key={i} style={estilo.fraco}>+ {extra.nome}</p>)}
+                <strong>{dinheiro(item.preco * item.quantidade)}</strong>
+                <button style={estilo.secundario} onClick={() => removerCarrinho(indice)}>Remover</button>
+              </div>
+            ))}
+            <h3>Total: {dinheiro(total)}</h3>
+
+            {carrinho.length > 0 && (
+              <>
+                {!sessao ? (
+                  <div>
+                    <p>Para finalizar a compra, entre ou crie sua conta.</p>
+                    <button style={estilo.botao} onClick={() => setAba('conta')}>Entrar ou cadastrar</button>
+                  </div>
+                ) : (
+                  <div>
+                    <h3>Finalizar pedido</h3>
+                    <label>Tipo de pedido
+                      <select style={estilo.campo} value={entrega} onChange={e => setEntrega(e.target.value)}>
+                        <option>Entrega</option>
+                        <option>Retirada</option>
+                      </select>
+                    </label>
+                    {entrega === 'Entrega' && (
+                      <label>Endereço desta entrega
+                        <input style={estilo.campo} value={enderecoPedido} onChange={e => setEnderecoPedido(e.target.value)} placeholder="Digite o endereço para este pedido" required />
+                      </label>
+                    )}
+                    <label>Forma de pagamento
+                      <select style={estilo.campo} value={pagamento} onChange={e => setPagamento(e.target.value)}>
+                        <option>Pix</option>
+                        <option>Dinheiro</option>
+                        <option>Cartão de crédito</option>
+                        <option>Cartão de débito</option>
+                      </select>
+                    </label>
+                    <label>Observação
+                      <textarea style={estilo.campo} value={observacao} onChange={e => setObservacao(e.target.value)} placeholder="Alguma informação sobre seu pedido?" />
+                    </label>
+                    <button style={estilo.botao} disabled={enviando} onClick={finalizarPedido}>
+                      {enviando ? 'Registrando pedido...' : 'Confirmar pedido'}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {aba === 'pedidos' && (
+          <section style={estilo.painel}>
+            <h2>Meus pedidos</h2>
+            {pedidos.map(pedido => (
+              <article key={pedido.id} style={{ borderBottom: '1px solid #633b83', padding: 14 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <strong>Pedido #{String(pedido.id).slice(0, 8)}</strong>
+                  <strong style={{ color: '#d8a4ff' }}>{pedido.status}</strong>
+                </div>
+                <p style={estilo.fraco}>{new Date(pedido.criado_em).toLocaleString('pt-BR')}</p>
+                <p>Total: <strong>{dinheiro(pedido.valor_total)}</strong></p>
+                <p style={estilo.fraco}>{pedido.tipo_entrega} — {pedido.endereco}</p>
+                {Array.isArray(pedido.itens) && pedido.itens.map((item, i) => (
+                  <p key={i}>{item.quantidade}x {item.nome} ({item.tamanho})</p>
+                ))}
+              </article>
+            ))}
+            {!pedidos.length && <p style={estilo.fraco}>Você ainda não possui pedidos.</p>}
+            <button style={estilo.secundario} onClick={() => carregarPedidos(sessao.user.id)}>Atualizar pedidos</button>
+          </section>
+        )}
+
+        {produtoAtual && (
+          <div style={{ position: 'fixed', inset: 0, zIndex: 30, background: 'rgba(0,0,0,.85)', display: 'grid', placeItems: 'center', padding: 15 }}>
+            <section style={{ ...estilo.painel, width: 'min(520px,100%)', maxHeight: '90vh', overflow: 'auto', margin: 0 }}>
+              <h2>{produtoAtual.nome}</h2>
+              <p style={estilo.fraco}>{produtoAtual.descricao}</p>
+              <h3>Escolha o tamanho</h3>
+              {(produtoAtual.tamanhos || []).filter(t => t.ativo !== false).map(tamanho => (
+                <label key={tamanho.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: 10, border: '1px solid #633b83', borderRadius: 10, marginBottom: 8 }}>
+                  <span>
+                    <input type="radio" name="tamanho" checked={tamanhoAtual?.id === tamanho.id} onChange={() => setTamanhoAtual(tamanho)} />
+                    {' '}{tamanho.nome} {tamanho.volume_ml ? `(${tamanho.volume_ml} ml)` : ''}
+                  </span>
+                  <strong>{dinheiro(tamanho.preco)}</strong>
+                </label>
+              ))}
+              <h3>Adicionais</h3>
+              {adicionais.map(extra => (
+                <label key={extra.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: 8 }}>
+                  <span>
+                    <input type="checkbox" checked={extras.some(x => x.id === extra.id)} onChange={() => alternarExtra(extra)} />
+                    {' '}{extra.nome}
+                  </span>
+                  <span>{dinheiro(extra.preco)}</span>
+                </label>
+              ))}
+              <label>Quantidade
+                <input style={estilo.campo} type="number" min="1" value={quantidade} onChange={e => setQuantidade(Math.max(1, Number(e.target.value)))} />
+              </label>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 18 }}>
+                <button style={estilo.botao} onClick={adicionarCarrinho}>Adicionar ao carrinho</button>
+                <button style={estilo.secundario} onClick={() => setProdutoAtual(null)}>Fechar</button>
+              </div>
+            </section>
+          </div>
+        )}
+
+        <footer style={{ textAlign: 'center', color: '#8e809f', padding: '35px 10px' }}>
+          <p>💜 Couto's Açaí</p>
+          <a href="/admin" style={{ color: '#a78bfa' }}>Acesso administrativo</a>
+        </footer>
+      </div>
+    </main>
+  )
+}
+
+export default Loja
